@@ -1,0 +1,8 @@
+langchain>=1.5.2,<2.0.0
+langchain-core>=1.9.0,<2.0.0
+langgraph>=1.2.25,<2.0.0
+langchain-groq>=1.2.1,<2.0.0
+groq>=1.7.0,<2.0.0
+streamlit>=1.68.0
+python-dotenv>=1.2.4
+pydantic>=2.14.4,<3.0.0

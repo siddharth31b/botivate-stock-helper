@@ -1,0 +1,21 @@
+sku,name,price_inr,stock_qty,reorder_level
+BRG-6205,Ball Bearing 6205,85,12,50
+BRG-6204,Ball Bearing 6204,72,64,40
+BRG-6306,Deep Groove Bearing 6306,165,8,25
+VBL-A42,V-Belt A42,220,38,15
+BLT-M10X50,Hex Bolt M10x50mm (Pack of 10),140,85,30
+NUT-M10,Hex Nut M10 Zinc Plated (Pack of 25),95,18,40
+BLT-M12X75,High Tensile Bolt M12x75mm (Pack of 10),210,45,20
+FST-WSH10,Spring Washer M10 (Pack of 50),60,120,30
+FST-ANC10,Anchor Fastener M10x80mm (Pack of 10),180,9,25
+FST-SCR08,Self-Tapping Screw #8x25mm (Pack of 100),115,52,20
+ELC-MCB16,Single Pole MCB 16A,195,34,15
+ELC-CON20,Contactor Relay 20A 230V,680,7,15
+ELC-CBL25,Copper Armored Cable 2.5 sqmm (10m),540,22,10
+ELC-TGL15,Industrial Toggle Switch 15A,110,48,20
+TLS-SPN14,Chrome Vanadium Spanner Set 8-22mm,650,16,10
+TLS-PLR08,Insulated Combination Pliers 8-inch,285,29,12
+TLS-WRN12,Adjustable Pipe Wrench 12-inch,420,5,12
+IND-GRS500,Lithium Bearing Grease 500g,245,40,15
+IND-SEAL35,Oil Seal 35x52x7mm,90,14,30
+IND-TEF12,PTFE Thread Seal Tape 12mm (Pack of 10),150,70,25
