@@ -2,7 +2,10 @@
 
 An AI-powered hardware inventory assistant built with **LangGraph**, **LangChain**, **Groq (`ChatGroq`)**, and **Streamlit**. It answers product, price, stock, availability, and low-stock questions from a sample CSV inventory database, matches **English** or **Roman Hinglish** automatically on every turn, displays which inventory tool backed each answer, remembers conversation context within a session, and politely declines out-of-scope requests.
 
-> **Project status:** Implemented and verified locally with automated offline tests and CSV validation. Public cloud or production deployment is not configured yet.
+- **Live App:** https://botivate-stock-ai.streamlit.app
+- **GitHub Repository:** https://github.com/siddharth31b/botivate-stock-helper
+
+> **Project status:** Publicly deployed on **Streamlit Community Cloud** (https://botivate-stock-ai.streamlit.app) and verified locally with automated offline tests and CSV validation.
 
 ---
 
@@ -88,10 +91,11 @@ botivate-stock-helper/
 
 ### Windows PowerShell Setup
 
-Open PowerShell inside the `botivate-stock-helper` project directory (clone or extract the project first), then create a virtual environment and install dependencies:
+Open PowerShell, clone the repository, create a Python 3.12 virtual environment, and install dependencies:
 
 ```powershell
-# 1. Enter the project directory
+# 1. Clone and enter the project directory
+git clone https://github.com/siddharth31b/botivate-stock-helper.git
 cd botivate-stock-helper
 
 # 2. Create and activate a Python 3.12 virtual environment
@@ -114,6 +118,7 @@ pip install -r requirements-dev.txt
 ### macOS / Linux (Optional Reference)
 
 ```bash
+git clone https://github.com/siddharth31b/botivate-stock-helper.git
 cd botivate-stock-helper
 python3.12 -m venv .venv
 source .venv/bin/activate
@@ -158,6 +163,18 @@ Optionally verify your live Groq API connection before launching the web app:
 ```powershell
 .\.venv\Scripts\python.exe scripts\test_groq_connection.py
 ```
+
+### Streamlit Community Cloud Secrets (Placeholders Only)
+
+When deploying on Streamlit Community Cloud (**App settings -> Secrets**), configure root-level TOML secrets using quoted string values instead of committing `.env`:
+
+```toml
+GROQ_API_KEY = "your_groq_api_key_here"
+GROQ_MODEL = "openai/gpt-oss-120b"
+GROQ_TEMPERATURE = "0.2"
+```
+
+*(To enable optional LangSmith tracing in Cloud Secrets, add `LANGSMITH_TRACING = "true"`, `LANGSMITH_API_KEY = "your_langsmith_api_key_here"`, `LANGSMITH_PROJECT = "botivate-stock-helper"`, and quoted `"true"`/`"false"` values for `LANGSMITH_HIDE_INPUTS`, `LANGSMITH_HIDE_OUTPUTS`, and `LANGSMITH_HIDE_METADATA`.)*
 
 ---
 
@@ -355,7 +372,7 @@ Optional interactive CLI session using your live Groq configuration in `.env`:
 - **Shared-`thread_id` concurrency limitation:** `agent/service.py` does not serialize concurrent calls on the same `thread_id`. Streamlit runs sequential turns on per-session UUID4 threads, so single-user UI sessions are safe, but concurrent multi-user or API requests sharing a `thread_id` could interleave or cause one failed turn's rollback to remove an overlapping committed turn.
 - **Two output modes only:** Only English and Roman Hinglish outputs are supported; Devanagari output is prohibited. Live language adherence relies on `ChatGroq` (`openai/gpt-oss-120b`), backed by one bounded script-correction pass and a safe fallback notice if Devanagari still appears or correction fails.
 - **Exact SKU/name matching:** `get_product` and `check_availability` match exact SKUs or exact product names (case-insensitively); unrecognized partial names or typos return structured `"not_found"` responses.
-- **No authentication or production deployment:** User login, HTTPS reverse-proxy setup, and cloud hosting deployment are not implemented.
+- **No authentication or dedicated production infrastructure:** The app is publicly hosted on Streamlit Community Cloud (https://botivate-stock-ai.streamlit.app), while user login, access control, and dedicated production infrastructure are not implemented.
 
 ### Future Improvements
 - **Per-`thread_id` locking / thread synchronization:** Add per-`thread_id` locking around `snapshot -> invoke -> rollback` before exposing `chat()` / `chat_with_metadata()` behind concurrent web APIs or multi-worker services.
