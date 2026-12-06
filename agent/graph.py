@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import Sequence
@@ -43,6 +44,18 @@ _SAFE_FALLBACK_BY_MODE: dict[LanguageMode, str] = {
     "english": "Sorry, I could not format the response clearly right now. Please ask your inventory question again.",
     "hinglish": "Maaf kijiye, abhi response sahi format mein generate nahi ho paya. Kripya apna sawal dobara poochein.",
 }
+_LOW_STOCK_DEFAULT_INTRO_BY_MODE: dict[LanguageMode, str] = {
+    "english": "Here are the {count} products currently below their reorder level:",
+    "hinglish": "Abhi ye {count} products reorder level se kam stock mein hain:",
+}
+_LIST_ITEM_LINE_RE = re.compile(r"^\s*(?:[-*+•]|\d+[.)])\s+")
+_INTRO_INTEGER_RE = re.compile(r"\b\d+\b")
+_SKU_TOKEN_RE = re.compile(r"\b[A-Z]{2,6}-[A-Z0-9]{2,}\b")
+_CORRUPT_PRODUCT_CLAIM_RE = re.compile(
+    r"\b(?:qty|quantity|reorder|units?|pcs|blank|missing|unknown|n/a)\b"
+    r"|\bstock\s*(?:is|=|:|\d)",
+    re.IGNORECASE,
+)
 _STRONG_ROMAN_HINDI_WORDS = frozenset(
     {
         "aap",
@@ -402,6 +415,202 @@ def _maybe_correct_script_response(
     )
 
 
+def _extract_verified_low_stock_products(
+    state_messages: Sequence[AnyMessage],
+) -> list[dict[str, Any]] | None:
+    """Return validated product records from the latest current-turn list_low_stock ToolMessage.
+
+    Returns ``None`` when no current-turn ``list_low_stock`` tool result ran, when the
+    tool reported an error, or when the payload is malformed. Never accesses turns prior
+    to the latest ``HumanMessage``.
+    """
+    current_turn_msgs = extract_current_turn_messages(state_messages)
+    if not current_turn_msgs:
+        return None
+
+    call_id_to_name: dict[str, str] = {}
+    latest_tool_name = ""
+    latest_tool_msg: ToolMessage | None = None
+    for msg in current_turn_msgs:
+        if isinstance(msg, AIMessage):
+            for call in getattr(msg, "tool_calls", None) or ():
+                if isinstance(call, dict):
+                    call_id = call.get("id")
+                    call_name = call.get("name")
+                    if call_id is not None and isinstance(call_name, str) and call_name.strip():
+                        call_id_to_name[str(call_id)] = call_name.strip()
+        elif isinstance(msg, ToolMessage):
+            raw_name = getattr(msg, "name", None)
+            tool_name = str(raw_name).strip() if isinstance(raw_name, str) else ""
+            if not tool_name:
+                tool_call_id = getattr(msg, "tool_call_id", None)
+                if tool_call_id is not None:
+                    tool_name = call_id_to_name.get(str(tool_call_id), "")
+            latest_tool_name = tool_name
+            latest_tool_msg = msg
+
+    if latest_tool_name != "list_low_stock" or latest_tool_msg is None:
+        return None
+
+    raw_content = getattr(latest_tool_msg, "content", None)
+    if isinstance(raw_content, dict):
+        payload: Any = raw_content
+    elif isinstance(raw_content, str):
+        try:
+            payload = json.loads(raw_content)
+        except json.JSONDecodeError:
+            logger.warning("Ignoring malformed JSON from list_low_stock ToolMessage")
+            return None
+    else:
+        logger.warning("Ignoring unsupported list_low_stock ToolMessage content type")
+        return None
+
+    if not isinstance(payload, dict) or payload.get("status") != "ok":
+        return None
+
+    raw_products = payload.get("products")
+    if not isinstance(raw_products, list):
+        logger.warning("Ignoring list_low_stock ToolMessage without a products list")
+        return None
+
+    verified_products: list[dict[str, Any]] = []
+    for item in raw_products:
+        if not isinstance(item, dict):
+            logger.warning("Ignoring malformed item inside list_low_stock ToolMessage")
+            return None
+        sku = item.get("sku")
+        name = item.get("name")
+        stock_qty = item.get("stock_qty")
+        reorder_level = item.get("reorder_level")
+        if (
+            not isinstance(sku, str)
+            or not sku.strip()
+            or not isinstance(name, str)
+            or not name.strip()
+            or isinstance(stock_qty, bool)
+            or not isinstance(stock_qty, int)
+            or stock_qty < 0
+            or isinstance(reorder_level, bool)
+            or not isinstance(reorder_level, int)
+            or reorder_level <= 0
+        ):
+            logger.warning("Ignoring invalid product fields inside list_low_stock ToolMessage")
+            return None
+        verified_products.append(
+            {
+                "sku": sku.strip(),
+                "name": name.strip(),
+                "stock_qty": stock_qty,
+                "reorder_level": reorder_level,
+            }
+        )
+
+    return verified_products
+
+
+def _format_markdown_cell(value: str) -> str:
+    """Escape pipe characters and newlines so a cell cannot break Markdown table layout."""
+    return value.replace("\r", " ").replace("\n", " ").replace("|", r"\|").strip()
+
+
+def _strip_verified_product_refs(
+    line: str,
+    products: Sequence[dict[str, Any]],
+) -> tuple[str, bool]:
+    """Remove verified SKUs/names so count validation does not trip on model numbers or SKU digits."""
+    stripped = line
+    mentioned_product = False
+    for item in products:
+        sku_pattern = re.compile(rf"\b{re.escape(item['sku'])}\b", re.IGNORECASE)
+        if sku_pattern.search(stripped):
+            mentioned_product = True
+            stripped = sku_pattern.sub("", stripped)
+        name_pattern = re.compile(re.escape(item["name"]), re.IGNORECASE)
+        if name_pattern.search(stripped):
+            mentioned_product = True
+            stripped = name_pattern.sub("", stripped)
+    return stripped, mentioned_product
+
+
+def _select_low_stock_intro(
+    draft_text: str,
+    products: Sequence[dict[str, Any]],
+    target_mode: LanguageMode,
+) -> str:
+    """Keep a clean English/Hinglish intro line without trusting product details or tables."""
+    product_count = len(products)
+    default_intro = _LOW_STOCK_DEFAULT_INTRO_BY_MODE[target_mode].format(count=product_count)
+    if not draft_text:
+        return default_intro
+
+    fallback_markers = tuple(_SAFE_FALLBACK_BY_MODE.values())
+    intro_lines: list[str] = []
+    for raw_line in draft_text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            if intro_lines:
+                break
+            continue
+        if "|" in line or _LIST_ITEM_LINE_RE.match(line):
+            break
+        if "??" in line or contains_devanagari(line) or line in fallback_markers:
+            return default_intro
+        stripped_line, mentioned_product = _strip_verified_product_refs(line, products)
+        if _SKU_TOKEN_RE.search(stripped_line):
+            return default_intro
+        if mentioned_product and _CORRUPT_PRODUCT_CLAIM_RE.search(stripped_line):
+            return default_intro
+        for num_text in _INTRO_INTEGER_RE.findall(stripped_line):
+            if int(num_text) != product_count:
+                return default_intro
+        intro_lines.append(line)
+
+    if not intro_lines:
+        return default_intro
+    return " ".join(intro_lines)
+
+
+def _format_low_stock_table(products: Sequence[dict[str, Any]]) -> str:
+    """Build a deterministic 4-column Markdown table from verified low-stock ToolMessage rows."""
+    lines = [
+        "| SKU | Product Name | Stock Qty | Reorder Level |",
+        "| :--- | :--- | ---: | ---: |",
+    ]
+    for item in products:
+        lines.append(
+            f"| {_format_markdown_cell(item['sku'])} "
+            f"| {_format_markdown_cell(item['name'])} "
+            f"| {item['stock_qty']} "
+            f"| {item['reorder_level']} |"
+        )
+    return "\n".join(lines)
+
+
+def _maybe_format_low_stock_response(
+    response: Any,
+    state_messages: Sequence[AnyMessage],
+) -> Any:
+    """Replace untrusted low-stock table/list output with verified ToolMessage records."""
+    if not isinstance(response, AIMessage) or getattr(response, "tool_calls", None):
+        return response
+
+    verified_products = _extract_verified_low_stock_products(state_messages)
+    if verified_products is None or not verified_products:
+        return response
+
+    draft_text = extract_ai_text(response)
+    target_mode = resolve_target_language(_latest_human_text(state_messages))
+    intro = _select_low_stock_intro(draft_text, verified_products, target_mode)
+    table_md = _format_low_stock_table(verified_products)
+    formatted_content = f"{intro}\n\n{table_md}" if intro else table_md
+
+    return AIMessage(
+        content=formatted_content,
+        id=getattr(response, "id", None),
+        response_metadata=dict(getattr(response, "response_metadata", {}) or {}),
+    )
+
+
 def _build_model_messages(
     messages: list[AnyMessage],
     system_prompt: str | None,
@@ -454,12 +663,13 @@ def create_stock_graph(
         """Invoke the tool-bound chat model with system rules and conversation history."""
         prompt_messages = _build_model_messages(state["messages"], system_prompt)
         response = model_with_tools.invoke(prompt_messages)
-        validated = _maybe_correct_script_response(
+        script_validated = _maybe_correct_script_response(
             response,
             state["messages"],
             correction_invoker,
             system_prompt,
         )
+        validated = _maybe_format_low_stock_response(script_validated, state["messages"])
         return {"messages": [validated]}
 
     tool_node = ToolNode(STOCK_TOOLS)

@@ -232,7 +232,8 @@ def test_9_checkpoint_persistence_inspection() -> None:
     config = {"configurable": {"thread_id": "ckpt-thread"}}
 
     reply = chat("Show low stock items", thread_id="ckpt-thread", graph=graph)
-    assert reply == "Low stock count: 7"
+    assert reply.startswith("Low stock count: 7")
+    assert "| ELC-CON20 | Contactor Relay 20A 230V | 7 | 15 |" in reply
 
     snapshot = graph.get_state(config)
     persisted_msgs = snapshot.values["messages"]
@@ -344,7 +345,8 @@ def test_10_thread_isolation_with_real_inventory_tools() -> None:
     b2 = chat("What about 50 of them?", thread_id="thread-B", graph=graph)
 
     assert "Ball Bearing 6205 (BRG-6205): stock=12, reorder_level=50, low_stock=True." == a1
-    assert "Low stock count=7; includes BRG-6205=True." == a2
+    assert "| BRG-6205 | Ball Bearing 6205 | 12 | 50 |" in a2
+    assert "| ELC-CON20 | Contactor Relay 20A 230V | 7 | 15 |" in a2
     assert "Yes, Ball Bearing 6205 is below reorder level (12 < 50)." == a3
 
     assert "V-Belt A42: requested=20, stock=38, available=True." == b1
