@@ -232,7 +232,7 @@ def test_9_checkpoint_persistence_inspection() -> None:
     config = {"configurable": {"thread_id": "ckpt-thread"}}
 
     reply = chat("Show low stock items", thread_id="ckpt-thread", graph=graph)
-    assert reply.startswith("Low stock count: 7")
+    assert reply.startswith("Here are the items currently below their reorder levels:")
     assert "| ELC-CON20 | Contactor Relay 20A 230V | 7 | 15 |" in reply
 
     snapshot = graph.get_state(config)

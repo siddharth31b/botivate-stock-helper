@@ -208,7 +208,8 @@ def test_6_all_three_tools_in_streamlit_ui(monkeypatch: pytest.MonkeyPatch) -> N
     assert not at.error
     replies = [m["content"] for m in at.session_state["messages"] if m["role"] == "assistant"]
     assert "₹85" in replies[0]
-    assert "7 low-stock products" in replies[1]
+    assert replies[1].startswith("Here are the items currently below their reorder levels:")
+    assert "| ELC-CON20 | Contactor Relay 20A 230V | 7 | 15 |" in replies[1]
     assert "38 in stock" in replies[2]
     assert "available=True" in replies[2]
 

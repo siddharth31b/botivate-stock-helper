@@ -189,7 +189,10 @@ def test_4_low_stock_lookup() -> None:
     tool_data = json.loads(tool_msg.content)
     assert tool_data["low_stock_count"] == 7
     assert "BRG-6205" in [item["sku"] for item in tool_data["products"]]
-    assert "7 low-stock products" in result["messages"][-1].content
+    assert result["messages"][-1].content.startswith(
+        "Here are the items currently below their reorder levels:"
+    )
+    assert "| ELC-CON20 | Contactor Relay 20A 230V | 7 | 15 |" in result["messages"][-1].content
     assert "BRG-6205" in result["messages"][-1].content
 
 

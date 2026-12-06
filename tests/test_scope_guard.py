@@ -236,7 +236,8 @@ def test_in_scope_inventory_and_hinglish_queries_work() -> None:
     assert "12 units" in stock_reply
 
     low_reply = chat("Which items are below reorder level?", thread_id="in-3", graph=graph)
-    assert "7 low-stock products" in low_reply
+    assert low_reply.startswith("Here are the items currently below their reorder levels:")
+    assert "| ELC-CON20 | Contactor Relay 20A 230V | 7 | 15 |" in low_reply
     assert "BRG-6205" in low_reply
 
     avail_reply = chat("Is V-Belt A42 available in quantity 20?", thread_id="in-4", graph=graph)

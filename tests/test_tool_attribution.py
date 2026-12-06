@@ -238,7 +238,10 @@ def test_service_chat_with_metadata_captures_actual_tools_per_turn_in_order() ->
 
     # Backwards-compatible chat() still returns str directly
     plain = chat("Show low-stock products.", thread_id="plain-compat", graph=graph)
-    assert isinstance(plain, str) and "7 low-stock products" in plain
+    assert isinstance(plain, str) and plain.startswith(
+        "Here are the items currently below their reorder levels:"
+    )
+    assert "| ELC-CON20 | Contactor Relay 20A 230V | 7 | 15 |" in plain
 
 
 def test_tool_metadata_preserved_with_bounded_hinglish_script_correction() -> None:
@@ -301,7 +304,10 @@ def test_app_displays_single_tool_used_for_all_three_tools_and_preserves_stabili
     assert "12 units" in blocks[0][0][0]
     assert blocks[0][1] == ["🔧 Tool used: get_product"]
 
-    assert "7 low-stock products" in blocks[1][0][0]
+    assert blocks[1][0][0].startswith(
+        "Here are the items currently below their reorder levels:"
+    )
+    assert "| ELC-CON20 | Contactor Relay 20A 230V | 7 | 15 |" in blocks[1][0][0]
     assert blocks[1][1] == ["🔧 Tool used: list_low_stock"]
 
     assert "38 units" in blocks[2][0][0]

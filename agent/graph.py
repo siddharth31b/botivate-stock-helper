@@ -44,18 +44,7 @@ _SAFE_FALLBACK_BY_MODE: dict[LanguageMode, str] = {
     "english": "Sorry, I could not format the response clearly right now. Please ask your inventory question again.",
     "hinglish": "Maaf kijiye, abhi response sahi format mein generate nahi ho paya. Kripya apna sawal dobara poochein.",
 }
-_LOW_STOCK_DEFAULT_INTRO_BY_MODE: dict[LanguageMode, str] = {
-    "english": "Here are the {count} products currently below their reorder level:",
-    "hinglish": "Abhi ye {count} products reorder level se kam stock mein hain:",
-}
-_LIST_ITEM_LINE_RE = re.compile(r"^\s*(?:[-*+•]|\d+[.)])\s+")
-_INTRO_INTEGER_RE = re.compile(r"\b\d+\b")
-_SKU_TOKEN_RE = re.compile(r"\b[A-Z]{2,6}-[A-Z0-9]{2,}\b")
-_CORRUPT_PRODUCT_CLAIM_RE = re.compile(
-    r"\b(?:qty|quantity|reorder|units?|pcs|blank|missing|unknown|n/a)\b"
-    r"|\bstock\s*(?:is|=|:|\d)",
-    re.IGNORECASE,
-)
+_LOW_STOCK_FIXED_INTRO = "Here are the items currently below their reorder levels:"
 _STRONG_ROMAN_HINDI_WORDS = frozenset(
     {
         "aap",
@@ -513,63 +502,6 @@ def _format_markdown_cell(value: str) -> str:
     return value.replace("\r", " ").replace("\n", " ").replace("|", r"\|").strip()
 
 
-def _strip_verified_product_refs(
-    line: str,
-    products: Sequence[dict[str, Any]],
-) -> tuple[str, bool]:
-    """Remove verified SKUs/names so count validation does not trip on model numbers or SKU digits."""
-    stripped = line
-    mentioned_product = False
-    for item in products:
-        sku_pattern = re.compile(rf"\b{re.escape(item['sku'])}\b", re.IGNORECASE)
-        if sku_pattern.search(stripped):
-            mentioned_product = True
-            stripped = sku_pattern.sub("", stripped)
-        name_pattern = re.compile(re.escape(item["name"]), re.IGNORECASE)
-        if name_pattern.search(stripped):
-            mentioned_product = True
-            stripped = name_pattern.sub("", stripped)
-    return stripped, mentioned_product
-
-
-def _select_low_stock_intro(
-    draft_text: str,
-    products: Sequence[dict[str, Any]],
-    target_mode: LanguageMode,
-) -> str:
-    """Keep a clean English/Hinglish intro line without trusting product details or tables."""
-    product_count = len(products)
-    default_intro = _LOW_STOCK_DEFAULT_INTRO_BY_MODE[target_mode].format(count=product_count)
-    if not draft_text:
-        return default_intro
-
-    fallback_markers = tuple(_SAFE_FALLBACK_BY_MODE.values())
-    intro_lines: list[str] = []
-    for raw_line in draft_text.splitlines():
-        line = raw_line.strip()
-        if not line:
-            if intro_lines:
-                break
-            continue
-        if "|" in line or _LIST_ITEM_LINE_RE.match(line):
-            break
-        if "??" in line or contains_devanagari(line) or line in fallback_markers:
-            return default_intro
-        stripped_line, mentioned_product = _strip_verified_product_refs(line, products)
-        if _SKU_TOKEN_RE.search(stripped_line):
-            return default_intro
-        if mentioned_product and _CORRUPT_PRODUCT_CLAIM_RE.search(stripped_line):
-            return default_intro
-        for num_text in _INTRO_INTEGER_RE.findall(stripped_line):
-            if int(num_text) != product_count:
-                return default_intro
-        intro_lines.append(line)
-
-    if not intro_lines:
-        return default_intro
-    return " ".join(intro_lines)
-
-
 def _format_low_stock_table(products: Sequence[dict[str, Any]]) -> str:
     """Build a deterministic 4-column Markdown table from verified low-stock ToolMessage rows."""
     lines = [
@@ -590,7 +522,7 @@ def _maybe_format_low_stock_response(
     response: Any,
     state_messages: Sequence[AnyMessage],
 ) -> Any:
-    """Replace untrusted low-stock table/list output with verified ToolMessage records."""
+    """Ignore untrusted LLM text and build deterministic output from verified ToolMessage data."""
     if not isinstance(response, AIMessage) or getattr(response, "tool_calls", None):
         return response
 
@@ -598,11 +530,8 @@ def _maybe_format_low_stock_response(
     if verified_products is None or not verified_products:
         return response
 
-    draft_text = extract_ai_text(response)
-    target_mode = resolve_target_language(_latest_human_text(state_messages))
-    intro = _select_low_stock_intro(draft_text, verified_products, target_mode)
     table_md = _format_low_stock_table(verified_products)
-    formatted_content = f"{intro}\n\n{table_md}" if intro else table_md
+    formatted_content = f"{_LOW_STOCK_FIXED_INTRO}\n\n{table_md}"
 
     return AIMessage(
         content=formatted_content,
@@ -663,13 +592,15 @@ def create_stock_graph(
         """Invoke the tool-bound chat model with system rules and conversation history."""
         prompt_messages = _build_model_messages(state["messages"], system_prompt)
         response = model_with_tools.invoke(prompt_messages)
-        script_validated = _maybe_correct_script_response(
+        low_stock_formatted = _maybe_format_low_stock_response(response, state["messages"])
+        if low_stock_formatted is not response:
+            return {"messages": [low_stock_formatted]}
+        validated = _maybe_correct_script_response(
             response,
             state["messages"],
             correction_invoker,
             system_prompt,
         )
-        validated = _maybe_format_low_stock_response(script_validated, state["messages"])
         return {"messages": [validated]}
 
     tool_node = ToolNode(STOCK_TOOLS)

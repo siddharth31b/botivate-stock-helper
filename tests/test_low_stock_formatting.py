@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any
 
 import pytest
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from streamlit.testing.v1 import AppTest
 
+import agent.runtime as agent_runtime
 from agent.graph import (
     _extract_verified_low_stock_products,
     _format_low_stock_table,
@@ -18,6 +21,10 @@ from agent.graph import (
 from agent.runtime import create_stock_runtime
 from agent.service import chat_with_metadata
 from agent.tools import list_low_stock
+
+APP_PATH = str(Path(__file__).resolve().parent.parent / "app.py")
+FIXED_LOW_STOCK_INTRO = "Here are the items currently below their reorder levels:"
+INVISIBLE_UNICODE_CHARS = ("\u200b", "\u200c", "\u200d", "\ufeff", "\u2060", "\u00ad", "\u202e", "\u200f")
 
 
 class FakeLowStockModel:
@@ -42,50 +49,27 @@ def _extract_table_data_rows(reply: str) -> list[str]:
     return table_lines[2:]
 
 
-def test_elc_con20_corrupted_llm_table_is_replaced_with_verified_data() -> None:
-    """Corrupted LLM cells (?????? / blank reorder) must be replaced from ToolMessage."""
-
-    def handler(_messages: list[BaseMessage], turn: int) -> AIMessage:
-        if turn == 0:
-            return AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "list_low_stock",
-                        "args": {},
-                        "id": "call_low_corrupt_1",
-                        "type": "tool_call",
-                    }
-                ],
-            )
-        return AIMessage(
-            content=(
-                "Here are the 7 products currently below their reorder level:\n\n"
-                "| SKU | Product Name | Stock Qty | Reorder Level |\n"
-                "| :--- | :--- | ---: | ---: |\n"
-                "| ELC-CON20 | Contactor Relay 20A 230V | ?????? |  |\n"
-                "| BRG-6205 | Ball Bearing 6205 | 999 | 0 |"
-            )
-        )
-
-    graph = create_stock_runtime(model=FakeLowStockModel(handler))
-    result = chat_with_metadata(
-        "Which items are below reorder level?",
-        thread_id="low-stock-corrupt-elc",
-        graph=graph,
-    )
-
-    assert result.tools_used == ("list_low_stock",)
-    assert "??????" not in result.reply
-    assert "999" not in result.reply
-    assert result.reply.startswith("Here are the 7 products currently below their reorder level:")
-    assert "| ELC-CON20 | Contactor Relay 20A 230V | 7 | 15 |" in result.reply
+def _expected_low_stock_products() -> list[dict[str, Any]]:
+    """Fetch verified low-stock records dynamically from the inventory tool."""
+    payload = list_low_stock.invoke({})
+    assert payload["status"] == "ok"
+    return list(payload["products"])
 
 
-def test_all_seven_low_stock_products_match_list_low_stock_tool_output() -> None:
-    """Every row in the low-stock table must match verified list_low_stock() JSON."""
-    expected_payload = list_low_stock.invoke({})
-    expected_products = expected_payload["products"]
+def _assistant_chat_blocks(app_run: AppTest) -> list[tuple[list[str], list[str]]]:
+    """Return (markdown_texts, caption_texts) for each rendered assistant ChatMessage."""
+    blocks: list[tuple[list[str], list[str]]] = []
+    for el in app_run.main:
+        if type(el).__name__ == "ChatMessage" and getattr(el, "name", None) == "assistant":
+            md = [c.value for c in el.markdown]
+            cap = [c.value for c in el.caption]
+            blocks.append((md, cap))
+    return blocks
+
+
+def test_normal_low_stock_response_uses_fixed_intro_and_verified_table() -> None:
+    """Normal low-stock queries always render the fixed intro and exact tool rows."""
+    expected_products = _expected_low_stock_products()
     assert len(expected_products) == 7
 
     def handler(_messages: list[BaseMessage], turn: int) -> AIMessage:
@@ -96,36 +80,172 @@ def test_all_seven_low_stock_products_match_list_low_stock_tool_output() -> None
                     {
                         "name": "list_low_stock",
                         "args": {},
-                        "id": "call_low_all_1",
+                        "id": "call_low_normal_1",
                         "type": "tool_call",
                     }
                 ],
             )
-        # Simulate an incomplete, corrupted bullet draft from the LLM.
-        return AIMessage(
-            content=(
-                "Low stock items:\n"
-                "- ELC-CON20: ?????? (reorder blank)\n"
-                "- BRG-6205: 99 units"
-            )
-        )
+        return AIMessage(content="Here are 7 low-stock products from your store:")
 
-    graph = create_stock_runtime(model=FakeLowStockModel(handler))
+    model = FakeLowStockModel(handler)
+    graph = create_stock_runtime(model=model)
     result = chat_with_metadata(
-        "List all low stock products.",
-        thread_id="low-stock-all-seven",
+        "Which items are below reorder level?",
+        thread_id="low-stock-normal",
         graph=graph,
     )
 
-    assert "| SKU | Product Name | Stock Qty | Reorder Level |" in result.reply
-    data_rows = _extract_table_data_rows(result.reply)
-    assert len(data_rows) == 7
+    expected_reply = f"{FIXED_LOW_STOCK_INTRO}\n\n{_format_low_stock_table(expected_products)}"
+    assert result.tools_used == ("list_low_stock",)
+    assert result.reply == expected_reply
+    assert len(model.calls) == 2
 
+    data_rows = _extract_table_data_rows(result.reply)
+    assert len(data_rows) == len(expected_products)
     for item in expected_products:
         expected_row = (
             f"| {item['sku']} | {item['name']} | {item['stock_qty']} | {item['reorder_level']} |"
         )
         assert expected_row in data_rows
+
+
+@pytest.mark.parametrize(
+    ("case_id", "corrupted_draft"),
+    [
+        (
+            "hundreds_of_dots",
+            ("." * 500)
+            + "\n\n| SKU | Product Name | Stock Qty | Reorder Level |\n"
+            + "| ELC-CON20 | Contactor Relay 20A 230V | ?????? |  |",
+        ),
+        (
+            "random_words_dots_and_ellipses",
+            "Here's ... Oops! ... The... blah blah ... maybe? ...\n"
+            "| BRG-6205 | Ball Bearing 6205 | 999 | 0 |",
+        ),
+        (
+            "invisible_unicode_and_zero_width",
+            "\u200b\u200c\u200d\ufeff\u2060\u00adHere's\u200b \u202eOops!\u200f ... \u0915\n\n"
+            "- ELC-CON20: ?????? (reorder blank)",
+        ),
+        (
+            "broken_markdown_and_malformed_intro",
+            "```markdown\n###### Oops... unclosed fence\n"
+            "| | |\n"
+            "| ELC-CON20 | Wrong Name | 999 | 0\n"
+            "- incomplete bullet",
+        ),
+        (
+            "hinglish_or_wrong_count_intro",
+            "Abhi ye 2 products reorder level se kam hain... ELC-CON20 stock 999 hai:",
+        ),
+    ],
+)
+def test_corrupted_llm_text_completely_ignored_and_replaced(
+    case_id: str,
+    corrupted_draft: str,
+) -> None:
+    """Dots, ellipses, invisible Unicode, broken Markdown, and bad intros are ignored completely."""
+    expected_products = _expected_low_stock_products()
+
+    def handler(_messages: list[BaseMessage], turn: int) -> AIMessage:
+        if turn == 0:
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "list_low_stock",
+                        "args": {},
+                        "id": f"call_corrupt_{case_id}",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+        return AIMessage(content=corrupted_draft)
+
+    model = FakeLowStockModel(handler)
+    graph = create_stock_runtime(model=model)
+    result = chat_with_metadata(
+        "Which items are below reorder level?",
+        thread_id=f"corrupt-{case_id}",
+        graph=graph,
+    )
+
+    expected_reply = f"{FIXED_LOW_STOCK_INTRO}\n\n{_format_low_stock_table(expected_products)}"
+    assert result.tools_used == ("list_low_stock",)
+    assert result.reply == expected_reply
+    assert len(model.calls) == 2
+    assert "..." not in result.reply
+    assert "Oops!" not in result.reply
+    assert "??????" not in result.reply
+    assert "999" not in result.reply
+    assert "```" not in result.reply
+    for ch in INVISIBLE_UNICODE_CHARS:
+        assert ch not in result.reply
+    assert "| ELC-CON20 | Contactor Relay 20A 230V | 7 | 15 |" in result.reply
+
+
+def test_repeated_low_stock_queries_same_thread_and_ui_tool_attribution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Repeated low-stock queries consistently render verified data and tool attribution."""
+    expected_products = _expected_low_stock_products()
+    expected_reply = f"{FIXED_LOW_STOCK_INTRO}\n\n{_format_low_stock_table(expected_products)}"
+    corrupted_drafts = [
+        ("." * 400) + "\n| ELC-CON20 | X | ?????? | |",
+        "Here's ... Oops! ... The... \u200b\ufeff???\n- broken bullet",
+        "Abhi ye items... \u200d\u2060 maybe: ```broken",
+    ]
+    low_turn = {"idx": 0}
+
+    def handler(messages: list[BaseMessage], _turn: int) -> AIMessage:
+        last = messages[-1]
+        if isinstance(last, HumanMessage):
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "list_low_stock",
+                        "args": {},
+                        "id": f"call_repeat_{low_turn['idx']}",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+        if isinstance(last, ToolMessage):
+            draft = corrupted_drafts[low_turn["idx"] % len(corrupted_drafts)]
+            low_turn["idx"] += 1
+            return AIMessage(content=draft)
+        return AIMessage(content="Unexpected")
+
+    graph = create_stock_runtime(model=FakeLowStockModel(handler))
+    for prompt in (
+        "Which items are below reorder level?",
+        "Show low-stock items again.",
+        "Kaunse items low stock mein hain?",
+    ):
+        turn_result = chat_with_metadata(prompt, thread_id="repeat-thread", graph=graph)
+        assert turn_result.tools_used == ("list_low_stock",)
+        assert turn_result.reply == expected_reply
+
+    low_turn["idx"] = 0
+    monkeypatch.setattr(
+        agent_runtime,
+        "create_stock_runtime",
+        lambda: create_stock_runtime(model=FakeLowStockModel(handler)),
+    )
+    at = AppTest.from_file(APP_PATH)
+    at.run()
+    at.chat_input[0].set_value("Which items are below reorder level?").run()
+    at.chat_input[0].set_value("Show all low-stock items again.").run()
+
+    assert not at.exception
+    assert not at.error
+    blocks = _assistant_chat_blocks(at)
+    assert len(blocks) == 2
+    for rendered_mds, rendered_caps in blocks:
+        assert rendered_mds[0] == expected_reply
+        assert rendered_caps == ["🔧 Tool used: list_low_stock"]
 
 
 def test_old_turn_list_low_stock_tool_message_not_reused_on_followup() -> None:
@@ -191,7 +311,7 @@ def test_old_turn_list_low_stock_tool_message_not_reused_on_followup() -> None:
                             }
                         ],
                     )
-                return AIMessage(content="Here are the 7 low-stock products:")
+                return AIMessage(content="Draft intro to ignore.")
             if last.name == "get_product":
                 return AIMessage(
                     content=(
@@ -205,6 +325,7 @@ def test_old_turn_list_low_stock_tool_message_not_reused_on_followup() -> None:
     graph = create_stock_runtime(model=FakeLowStockModel(handler))
 
     t1 = chat_with_metadata("Which items are below reorder level?", thread_id="no-reuse", graph=graph)
+    assert t1.reply.startswith(FIXED_LOW_STOCK_INTRO)
     assert "| ELC-CON20 | Contactor Relay 20A 230V | 7 | 15 |" in t1.reply
 
     t2 = chat_with_metadata("What is the price of V-Belt A42?", thread_id="no-reuse", graph=graph)
@@ -223,115 +344,70 @@ def test_old_turn_list_low_stock_tool_message_not_reused_on_followup() -> None:
 
 
 @pytest.mark.parametrize(
-    ("user_prompt", "draft_reply", "expected_intro", "unexpected_fragment"),
+    ("tool_content", "expected_extracted"),
     [
+        ("{not valid json", None),
+        (json.dumps({"status": "error", "message": "read failure"}), None),
+        (json.dumps({"status": "ok", "products": "not-a-list"}), None),
         (
-            "Which items are below reorder level?",
-            "Currently 7 inventory items need restocking:\n\n| SKU | Product Name | Stock Qty | Reorder Level |\n| ELC-CON20 | X | ?? | |",
-            "Currently 7 inventory items need restocking:",
-            "??",
+            json.dumps(
+                {
+                    "status": "ok",
+                    "products": [
+                        {
+                            "sku": "ELC-CON20",
+                            "name": "Contactor Relay 20A 230V",
+                            "stock_qty": True,
+                            "reorder_level": 15,
+                        }
+                    ],
+                }
+            ),
+            None,
         ),
         (
-            "Kaunse items reorder level se kam hain?",
-            "Abhi ye 7 items reorder level se kam stock mein hain:\n\n| ELC-CON20 | Contactor | ?????? | |",
-            "Abhi ye 7 items reorder level se kam stock mein hain:",
-            "??????",
+            json.dumps(
+                {
+                    "status": "ok",
+                    "products": [
+                        {
+                            "sku": "ELC-CON20",
+                            "name": "",
+                            "stock_qty": 7,
+                            "reorder_level": 15,
+                        }
+                    ],
+                }
+            ),
+            None,
         ),
         (
-            "Which items are below reorder level?",
-            "ELC-CON20 stock is 999 and reorder level is 0:\n\n| ELC-CON20 | Contactor | 999 | 0 |",
-            "Here are the 7 products currently below their reorder level:",
-            "999",
+            json.dumps(
+                {
+                    "status": "ok",
+                    "products": [
+                        {
+                            "sku": "ELC-CON20",
+                            "name": "Contactor Relay 20A 230V",
+                            "stock_qty": 7,
+                            "reorder_level": 0,
+                        }
+                    ],
+                }
+            ),
+            None,
         ),
         (
-            "Kaunse items reorder level se kam stock mein hain?",
-            "ये 7 प्रोडक्ट्स कम हैं ??\n\n| ELC-CON20 | Contactor | ?????? | |",
-            "Abhi ye 7 products reorder level se kam stock mein hain:",
-            "प्रोडक्ट्स",
+            json.dumps({"status": "ok", "low_stock_count": 0, "products": []}),
+            [],
         ),
     ],
 )
-def test_english_and_hinglish_intros_preserved_or_safely_defaulted(
-    user_prompt: str,
-    draft_reply: str,
-    expected_intro: str,
-    unexpected_fragment: str,
+def test_malformed_error_or_empty_low_stock_tool_message_does_not_fabricate(
+    tool_content: str,
+    expected_extracted: list[dict[str, Any]] | None,
 ) -> None:
-    """Clean English/Roman Hinglish intros stay; corrupted/wrong/Devanagari intros fall back."""
-
-    def handler(_messages: list[BaseMessage], turn: int) -> AIMessage:
-        if turn == 0:
-            return AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "list_low_stock",
-                        "args": {},
-                        "id": "call_lang_low",
-                        "type": "tool_call",
-                    }
-                ],
-            )
-        return AIMessage(content=draft_reply)
-
-    graph = create_stock_graph(FakeLowStockModel(handler))
-    result = graph.invoke({"messages": [HumanMessage(content=user_prompt)]})
-    final_reply = result["messages"][-1].content
-
-    assert final_reply.startswith(expected_intro)
-    assert unexpected_fragment not in final_reply
-    assert "| ELC-CON20 | Contactor Relay 20A 230V | 7 | 15 |" in final_reply
-
-
-@pytest.mark.parametrize(
-    "tool_content",
-    [
-        "{not valid json",
-        json.dumps({"status": "error", "message": "read failure"}),
-        json.dumps({"status": "ok", "products": "not-a-list"}),
-        json.dumps(
-            {
-                "status": "ok",
-                "products": [
-                    {
-                        "sku": "ELC-CON20",
-                        "name": "Contactor Relay 20A 230V",
-                        "stock_qty": True,
-                        "reorder_level": 15,
-                    }
-                ],
-            }
-        ),
-        json.dumps(
-            {
-                "status": "ok",
-                "products": [
-                    {
-                        "sku": "ELC-CON20",
-                        "name": "",
-                        "stock_qty": 7,
-                        "reorder_level": 15,
-                    }
-                ],
-            }
-        ),
-        json.dumps(
-            {
-                "status": "ok",
-                "products": [
-                    {
-                        "sku": "ELC-CON20",
-                        "name": "Contactor Relay 20A 230V",
-                        "stock_qty": 7,
-                        "reorder_level": 0,
-                    }
-                ],
-            }
-        ),
-    ],
-)
-def test_malformed_or_error_low_stock_tool_message_does_not_fabricate(tool_content: str) -> None:
-    """Malformed, error, or invalid ToolMessage payloads must never fabricate table rows."""
+    """Malformed, error, invalid, or empty ToolMessage payloads never fabricate table rows."""
     state_messages = [
         HumanMessage(content="Which items are low on stock?"),
         AIMessage(
@@ -340,7 +416,7 @@ def test_malformed_or_error_low_stock_tool_message_does_not_fabricate(tool_conte
         ),
         ToolMessage(content=tool_content, name="list_low_stock", tool_call_id="call_bad"),
     ]
-    assert _extract_verified_low_stock_products(state_messages) is None
+    assert _extract_verified_low_stock_products(state_messages) == expected_extracted
 
     draft = AIMessage(content="Fallback response without table.")
     formatted = _maybe_format_low_stock_response(draft, state_messages)
