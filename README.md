@@ -11,7 +11,7 @@ An AI-powered hardware inventory assistant built with **LangGraph**, **LangChain
 
 ## App Preview
 
-![Botivate Stock Helper Streamlit UI](docs/images/app-preview.png)
+![Botivate Stock Helper Streamlit UI](docs/images/app-preview.jpg)
 
 ---
 
@@ -68,7 +68,7 @@ botivate-stock-helper/
 ├── docs/
 │   ├── architecture.md             # Detailed component, language, tool-attribution, and UI architecture
 │   └── images/
-│       └── app-preview.png         # Live Streamlit application screenshot for README.md
+│       └── app-preview.jpg         # Live Streamlit application screenshot for README.md
 ├── scripts/
 │   ├── test_groq_connection.py     # Standalone Groq API connectivity check
 │   └── test_memory.py              # Interactive CLI chat loop for manual MemorySaver testing
