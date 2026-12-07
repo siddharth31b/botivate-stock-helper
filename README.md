@@ -9,6 +9,12 @@ An AI-powered hardware inventory assistant built with **LangGraph**, **LangChain
 
 ---
 
+## App Preview
+
+![Botivate Stock Helper Streamlit UI](docs/images/app-preview.jpg)
+
+---
+
 ## Main Features
 
 - **Real CSV inventory lookups:** Reads product records directly from `data/products.csv` on every tool call via Python's built-in `csv` module and Pydantic validation (no hardcoded catalog replies).
@@ -60,7 +66,9 @@ botivate-stock-helper/
 │   ├── products.csv                # 20-product sample hardware inventory CSV dataset
 │   └── validate_data.py            # 13-check CSV integrity and business-rule validator
 ├── docs/
-│   └── architecture.md             # Detailed component, language, tool-attribution, and UI architecture
+│   ├── architecture.md             # Detailed component, language, tool-attribution, and UI architecture
+│   └── images/
+│       └── app-preview.jpg         # Live Streamlit application screenshot for README.md
 ├── scripts/
 │   ├── test_groq_connection.py     # Standalone Groq API connectivity check
 │   └── test_memory.py              # Interactive CLI chat loop for manual MemorySaver testing
